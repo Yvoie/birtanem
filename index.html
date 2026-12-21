@@ -1397,6 +1397,7 @@
         // YouTube Background Track (https://youtu.be/hshb2JFauSM?t=70)
         this.ytVideoId = 'hshb2JFauSM';
         this.ytStartSeconds = 70;
+        this.ytVolume = 30; // Yumuşak arka plan ses seviyesi (%30)
         this.ytIframe = null;
         this.ytStarted = false;
 
@@ -1406,6 +1407,13 @@
           [116.54, 174.61, 220.00, 293.66, 349.23], // Bbmaj7
           [130.81, 196.00, 220.00, 293.66, 329.63], // C6/9
         ];
+
+        window.addEventListener('message', (ev) => {
+          if (ev.origin !== 'https://www.youtube.com') return;
+          if (this.ytStarted && !this.isMuted) {
+            this.sendYTCommand('setVolume', [this.ytVolume]);
+          }
+        });
       }
 
       sendYTCommand(func, args = []) {
@@ -1418,11 +1426,25 @@
         } catch {}
       }
 
+      applyYTVolume() {
+        if (!this.ytIframe || !this.ytIframe.contentWindow) return;
+        try {
+          this.ytIframe.contentWindow.postMessage(JSON.stringify({ event: 'listening' }), '*');
+        } catch {}
+        this.sendYTCommand('setVolume', [this.ytVolume]);
+      }
+
       playYouTubeTrack() {
         this.ytIframe = document.getElementById('yt-player');
         if (!this.ytIframe) return;
         if (!this.ytStarted) {
           this.ytStarted = true;
+          this.ytIframe.onload = () => {
+            this.applyYTVolume();
+            setTimeout(() => this.applyYTVolume(), 600);
+            setTimeout(() => this.applyYTVolume(), 1500);
+            setTimeout(() => this.applyYTVolume(), 2800);
+          };
           const originParam = window.location.protocol.startsWith('http')
             ? `&origin=${encodeURIComponent(window.location.origin)}`
             : '';
@@ -1432,6 +1454,7 @@
             `&playsinline=1&enablejsapi=1&rel=0&controls=0&iv_load_policy=3${originParam}`;
         } else if (!this.isMuted) {
           this.sendYTCommand('unMute');
+          this.sendYTCommand('setVolume', [this.ytVolume]);
           this.sendYTCommand('playVideo');
         }
       }
@@ -1666,6 +1689,7 @@
             this.sendYTCommand('mute');
           } else {
             this.sendYTCommand('unMute');
+            this.sendYTCommand('setVolume', [this.ytVolume]);
             this.sendYTCommand('playVideo');
           }
         }
