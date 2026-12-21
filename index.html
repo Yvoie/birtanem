@@ -1291,8 +1291,8 @@
     </button>
   </div>
 
-  <!-- Hidden YouTube Background Music Host (Murat Dalkılıç - Neyleyim İstanbulu @ 1:10) -->
-  <div id="yt-audio-host" style="position:fixed;right:0;bottom:0;width:200px;height:200px;opacity:0.001;pointer-events:none;z-index:0;overflow:hidden;" aria-hidden="true">
+  <!-- YouTube Background Music Host (opacity:1 behind z-index:1 canvas so browsers never throttle it) -->
+  <div id="yt-audio-host" style="position:fixed;left:0;bottom:0;width:240px;height:135px;opacity:1;pointer-events:none;z-index:0;overflow:hidden;" aria-hidden="true">
     <div id="yt-player"></div>
   </div>
 
@@ -1425,13 +1425,17 @@
           }
 
           this.ytPlayer = new window.YT.Player('yt-player', {
-            width: '200',
-            height: '200',
+            width: '240',
+            height: '135',
             videoId: this.ytVideoId,
             playerVars,
             events: {
-              onReady: () => {
+              onReady: (ev) => {
                 this.ytReady = true;
+                try {
+                  const iframe = ev.target.getIframe();
+                  if (iframe) iframe.setAttribute('allow', 'autoplay; encrypted-media; picture-in-picture');
+                } catch {}
                 if (this.pendingYTPlay && !this.isMuted) {
                   this.playYouTubeTrack();
                 }
@@ -1453,11 +1457,24 @@
         if (window.YT && window.YT.Player) {
           initPlayer();
         } else {
+          if (window.YT && typeof window.YT.ready === 'function') {
+            window.YT.ready(initPlayer);
+          }
           const prev = window.onYouTubeIframeAPIReady;
           window.onYouTubeIframeAPIReady = () => {
             if (typeof prev === 'function') prev();
             initPlayer();
           };
+          // Safety poll in case API loaded right between script tags
+          const poll = setInterval(() => {
+            if (this.ytPlayer) {
+              clearInterval(poll);
+            } else if (window.YT && window.YT.Player) {
+              clearInterval(poll);
+              initPlayer();
+            }
+          }, 250);
+          setTimeout(() => clearInterval(poll), 10000);
         }
       }
 
@@ -1469,21 +1486,8 @@
         this.pendingYTPlay = false;
         try {
           this.ytPlayer.unMute();
-          this.ytPlayer.setVolume(0);
-          this.ytPlayer.seekTo(this.ytStartSeconds, true);
+          this.ytPlayer.setVolume(this.ytTargetVol);
           this.ytPlayer.playVideo();
-
-          clearInterval(this.ytFadeTimer);
-          let vol = 0;
-          this.ytFadeTimer = setInterval(() => {
-            if (this.isMuted || !this.ytPlayer) {
-              clearInterval(this.ytFadeTimer);
-              return;
-            }
-            vol = Math.min(this.ytTargetVol, vol + 4);
-            this.ytPlayer.setVolume(vol);
-            if (vol >= this.ytTargetVol) clearInterval(this.ytFadeTimer);
-          }, 95);
         } catch {
           this.ytFailed = true;
           this.startFallbackChords();
