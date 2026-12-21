@@ -1291,12 +1291,21 @@
     </button>
   </div>
 
-  <!-- YouTube Background Music Host (opacity:1 behind z-index:1 canvas so browsers never throttle it) -->
+  <!-- Direct YouTube Audio IFrame (allow="autoplay" + strict-origin referrerpolicy, behind z-index:1 canvas) -->
   <div id="yt-audio-host" style="position:fixed;left:0;bottom:0;width:240px;height:135px;opacity:1;pointer-events:none;z-index:0;overflow:hidden;" aria-hidden="true">
-    <div id="yt-player"></div>
+    <iframe
+      id="yt-player"
+      width="240"
+      height="135"
+      src="about:blank"
+      title="Arka Plan Müziği"
+      frameborder="0"
+      allow="autoplay; encrypted-media; picture-in-picture"
+      referrerpolicy="strict-origin-when-cross-origin"
+      allowfullscreen
+    ></iframe>
   </div>
 
-  <script src="https://www.youtube.com/iframe_api"></script>
   <script type="module">
     import * as THREE from 'three';
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -1388,12 +1397,8 @@
         // YouTube Background Track (https://youtu.be/hshb2JFauSM?t=70)
         this.ytVideoId = 'hshb2JFauSM';
         this.ytStartSeconds = 70;
-        this.ytPlayer = null;
-        this.ytReady = false;
-        this.ytFailed = false;
-        this.ytTargetVol = 78;
-        this.ytFadeTimer = null;
-        this.pendingYTPlay = false;
+        this.ytIframe = null;
+        this.ytStarted = false;
 
         this.chords = [
           [174.61, 220.00, 261.63, 329.63, 440.00], // Fmaj7
@@ -1401,103 +1406,34 @@
           [116.54, 174.61, 220.00, 293.66, 349.23], // Bbmaj7
           [130.81, 196.00, 220.00, 293.66, 329.63], // C6/9
         ];
-
-        this.bindYouTubeAPI();
       }
 
-      bindYouTubeAPI() {
-        const initPlayer = () => {
-          if (this.ytPlayer || !window.YT || !window.YT.Player) return;
-          const playerVars = {
-            autoplay: 0,
-            controls: 0,
-            disablekb: 1,
-            fs: 0,
-            loop: 1,
-            playlist: this.ytVideoId,
-            playsinline: 1,
-            start: this.ytStartSeconds,
-            rel: 0,
-            modestbranding: 1,
-          };
-          if (window.location.protocol.startsWith('http')) {
-            playerVars.origin = window.location.origin;
-          }
-
-          this.ytPlayer = new window.YT.Player('yt-player', {
-            width: '240',
-            height: '135',
-            videoId: this.ytVideoId,
-            playerVars,
-            events: {
-              onReady: (ev) => {
-                this.ytReady = true;
-                try {
-                  const iframe = ev.target.getIframe();
-                  if (iframe) iframe.setAttribute('allow', 'autoplay; encrypted-media; picture-in-picture');
-                } catch {}
-                if (this.pendingYTPlay && !this.isMuted) {
-                  this.playYouTubeTrack();
-                }
-              },
-              onStateChange: (ev) => {
-                if (window.YT && ev.data === window.YT.PlayerState.ENDED && !this.isMuted) {
-                  this.ytPlayer.seekTo(this.ytStartSeconds, true);
-                  this.ytPlayer.playVideo();
-                }
-              },
-              onError: () => {
-                this.ytFailed = true;
-                if (this.isStarted) this.startFallbackChords();
-              },
-            },
-          });
-        };
-
-        if (window.YT && window.YT.Player) {
-          initPlayer();
-        } else {
-          if (window.YT && typeof window.YT.ready === 'function') {
-            window.YT.ready(initPlayer);
-          }
-          const prev = window.onYouTubeIframeAPIReady;
-          window.onYouTubeIframeAPIReady = () => {
-            if (typeof prev === 'function') prev();
-            initPlayer();
-          };
-          // Safety poll in case API loaded right between script tags
-          const poll = setInterval(() => {
-            if (this.ytPlayer) {
-              clearInterval(poll);
-            } else if (window.YT && window.YT.Player) {
-              clearInterval(poll);
-              initPlayer();
-            }
-          }, 250);
-          setTimeout(() => clearInterval(poll), 10000);
-        }
+      sendYTCommand(func, args = []) {
+        if (!this.ytIframe || !this.ytIframe.contentWindow) return;
+        try {
+          this.ytIframe.contentWindow.postMessage(
+            JSON.stringify({ event: 'command', func, args }),
+            '*'
+          );
+        } catch {}
       }
 
       playYouTubeTrack() {
-        if (!this.ytPlayer || !this.ytReady || this.ytFailed) {
-          this.pendingYTPlay = true;
-          return;
+        this.ytIframe = document.getElementById('yt-player');
+        if (!this.ytIframe) return;
+        if (!this.ytStarted) {
+          this.ytStarted = true;
+          const originParam = window.location.protocol.startsWith('http')
+            ? `&origin=${encodeURIComponent(window.location.origin)}`
+            : '';
+          this.ytIframe.src =
+            `https://www.youtube.com/embed/${this.ytVideoId}` +
+            `?autoplay=1&start=${this.ytStartSeconds}&loop=1&playlist=${this.ytVideoId}` +
+            `&playsinline=1&enablejsapi=1&rel=0&controls=0&iv_load_policy=3${originParam}`;
+        } else if (!this.isMuted) {
+          this.sendYTCommand('unMute');
+          this.sendYTCommand('playVideo');
         }
-        this.pendingYTPlay = false;
-        try {
-          this.ytPlayer.unMute();
-          this.ytPlayer.setVolume(this.ytTargetVol);
-          this.ytPlayer.playVideo();
-        } catch {
-          this.ytFailed = true;
-          this.startFallbackChords();
-        }
-      }
-
-      startFallbackChords() {
-        if (this.chordTimer || !this.ctx) return;
-        this.playNextChord();
-        this.chordTimer = setInterval(() => this.playNextChord(), 5400);
       }
 
       start() {
@@ -1518,19 +1454,10 @@
             this.masterGain.connect(this.ctx.destination);
           }
           this.isStarted = true;
-          if (this.ytFailed) {
-            this.startFallbackChords();
-          } else {
-            this.playYouTubeTrack();
-          }
+          this.playYouTubeTrack();
         } else {
           if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume();
-          if (this.ytReady && !this.ytFailed && !this.isMuted && this.ytPlayer) {
-            try {
-              const st = this.ytPlayer.getPlayerState();
-              if (st !== 1) this.ytPlayer.playVideo();
-            } catch {}
-          }
+          if (!this.isMuted) this.playYouTubeTrack();
         }
       }
 
@@ -1734,16 +1661,13 @@
           this.masterGain.gain.cancelScheduledValues(now);
           this.masterGain.gain.setTargetAtTime(this.isMuted ? 0.0001 : 0.18, now, 0.25);
         }
-        if (this.ytPlayer && this.ytReady && !this.ytFailed) {
-          try {
-            if (this.isMuted) {
-              this.ytPlayer.mute();
-            } else {
-              this.ytPlayer.unMute();
-              this.ytPlayer.setVolume(this.ytTargetVol);
-              this.ytPlayer.playVideo();
-            }
-          } catch {}
+        if (this.ytStarted) {
+          if (this.isMuted) {
+            this.sendYTCommand('mute');
+          } else {
+            this.sendYTCommand('unMute');
+            this.sendYTCommand('playVideo');
+          }
         }
         return this.isMuted;
       }
