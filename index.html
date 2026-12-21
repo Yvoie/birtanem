@@ -1291,6 +1291,12 @@
     </button>
   </div>
 
+  <!-- Hidden YouTube Background Music Host (Murat Dalkılıç - Neyleyim İstanbulu @ 1:10) -->
+  <div id="yt-audio-host" style="position:fixed;right:0;bottom:0;width:200px;height:200px;opacity:0.001;pointer-events:none;z-index:0;overflow:hidden;" aria-hidden="true">
+    <div id="yt-player"></div>
+  </div>
+
+  <script src="https://www.youtube.com/iframe_api"></script>
   <script type="module">
     import * as THREE from 'three';
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -1375,40 +1381,153 @@
         this.isMuted = false;
         this.isStarted = false;
         this.chordIndex = 0;
+        this.chordTimer = null;
         this.lastGlideChime = 0;
         this.lastChargeChime = 0;
+
+        // YouTube Background Track (https://youtu.be/hshb2JFauSM?t=70)
+        this.ytVideoId = 'hshb2JFauSM';
+        this.ytStartSeconds = 70;
+        this.ytPlayer = null;
+        this.ytReady = false;
+        this.ytFailed = false;
+        this.ytTargetVol = 78;
+        this.ytFadeTimer = null;
+        this.pendingYTPlay = false;
+
         this.chords = [
           [174.61, 220.00, 261.63, 329.63, 440.00], // Fmaj7
           [146.83, 220.00, 261.63, 329.63, 392.00], // Dm9
           [116.54, 174.61, 220.00, 293.66, 349.23], // Bbmaj7
           [130.81, 196.00, 220.00, 293.66, 329.63], // C6/9
         ];
+
+        this.bindYouTubeAPI();
+      }
+
+      bindYouTubeAPI() {
+        const initPlayer = () => {
+          if (this.ytPlayer || !window.YT || !window.YT.Player) return;
+          const playerVars = {
+            autoplay: 0,
+            controls: 0,
+            disablekb: 1,
+            fs: 0,
+            loop: 1,
+            playlist: this.ytVideoId,
+            playsinline: 1,
+            start: this.ytStartSeconds,
+            rel: 0,
+            modestbranding: 1,
+          };
+          if (window.location.protocol.startsWith('http')) {
+            playerVars.origin = window.location.origin;
+          }
+
+          this.ytPlayer = new window.YT.Player('yt-player', {
+            width: '200',
+            height: '200',
+            videoId: this.ytVideoId,
+            playerVars,
+            events: {
+              onReady: () => {
+                this.ytReady = true;
+                if (this.pendingYTPlay && !this.isMuted) {
+                  this.playYouTubeTrack();
+                }
+              },
+              onStateChange: (ev) => {
+                if (window.YT && ev.data === window.YT.PlayerState.ENDED && !this.isMuted) {
+                  this.ytPlayer.seekTo(this.ytStartSeconds, true);
+                  this.ytPlayer.playVideo();
+                }
+              },
+              onError: () => {
+                this.ytFailed = true;
+                if (this.isStarted) this.startFallbackChords();
+              },
+            },
+          });
+        };
+
+        if (window.YT && window.YT.Player) {
+          initPlayer();
+        } else {
+          const prev = window.onYouTubeIframeAPIReady;
+          window.onYouTubeIframeAPIReady = () => {
+            if (typeof prev === 'function') prev();
+            initPlayer();
+          };
+        }
+      }
+
+      playYouTubeTrack() {
+        if (!this.ytPlayer || !this.ytReady || this.ytFailed) {
+          this.pendingYTPlay = true;
+          return;
+        }
+        this.pendingYTPlay = false;
+        try {
+          this.ytPlayer.unMute();
+          this.ytPlayer.setVolume(0);
+          this.ytPlayer.seekTo(this.ytStartSeconds, true);
+          this.ytPlayer.playVideo();
+
+          clearInterval(this.ytFadeTimer);
+          let vol = 0;
+          this.ytFadeTimer = setInterval(() => {
+            if (this.isMuted || !this.ytPlayer) {
+              clearInterval(this.ytFadeTimer);
+              return;
+            }
+            vol = Math.min(this.ytTargetVol, vol + 4);
+            this.ytPlayer.setVolume(vol);
+            if (vol >= this.ytTargetVol) clearInterval(this.ytFadeTimer);
+          }, 95);
+        } catch {
+          this.ytFailed = true;
+          this.startFallbackChords();
+        }
+      }
+
+      startFallbackChords() {
+        if (this.chordTimer || !this.ctx) return;
+        this.playNextChord();
+        this.chordTimer = setInterval(() => this.playNextChord(), 5400);
       }
 
       start() {
-        if (this.isStarted) {
+        if (!this.isStarted) {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (AudioCtx) {
+            this.ctx = new AudioCtx();
+            this.masterGain = this.ctx.createGain();
+            this.masterGain.gain.setValueAtTime(0.0001, this.ctx.currentTime);
+            this.masterGain.gain.exponentialRampToValueAtTime(0.18, this.ctx.currentTime + 1.4);
+
+            this.filter = this.ctx.createBiquadFilter();
+            this.filter.type = 'lowpass';
+            this.filter.frequency.setValueAtTime(920, this.ctx.currentTime);
+            this.filter.Q.setValueAtTime(0.7, this.ctx.currentTime);
+
+            this.filter.connect(this.masterGain);
+            this.masterGain.connect(this.ctx.destination);
+          }
+          this.isStarted = true;
+          if (this.ytFailed) {
+            this.startFallbackChords();
+          } else {
+            this.playYouTubeTrack();
+          }
+        } else {
           if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume();
-          return;
+          if (this.ytReady && !this.ytFailed && !this.isMuted && this.ytPlayer) {
+            try {
+              const st = this.ytPlayer.getPlayerState();
+              if (st !== 1) this.ytPlayer.playVideo();
+            } catch {}
+          }
         }
-        const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        if (!AudioCtx) return;
-
-        this.ctx = new AudioCtx();
-        this.masterGain = this.ctx.createGain();
-        this.masterGain.gain.setValueAtTime(0.0001, this.ctx.currentTime);
-        this.masterGain.gain.exponentialRampToValueAtTime(0.18, this.ctx.currentTime + 2.6);
-
-        this.filter = this.ctx.createBiquadFilter();
-        this.filter.type = 'lowpass';
-        this.filter.frequency.setValueAtTime(920, this.ctx.currentTime);
-        this.filter.Q.setValueAtTime(0.7, this.ctx.currentTime);
-
-        this.filter.connect(this.masterGain);
-        this.masterGain.connect(this.ctx.destination);
-
-        this.isStarted = true;
-        this.playNextChord();
-        setInterval(() => this.playNextChord(), 5400);
       }
 
       playNextChord() {
@@ -1605,11 +1724,23 @@
       }
 
       toggleMute() {
-        if (!this.ctx || !this.masterGain) return;
         this.isMuted = !this.isMuted;
-        const now = this.ctx.currentTime;
-        this.masterGain.gain.cancelScheduledValues(now);
-        this.masterGain.gain.setTargetAtTime(this.isMuted ? 0.0001 : 0.18, now, 0.25);
+        if (this.ctx && this.masterGain) {
+          const now = this.ctx.currentTime;
+          this.masterGain.gain.cancelScheduledValues(now);
+          this.masterGain.gain.setTargetAtTime(this.isMuted ? 0.0001 : 0.18, now, 0.25);
+        }
+        if (this.ytPlayer && this.ytReady && !this.ytFailed) {
+          try {
+            if (this.isMuted) {
+              this.ytPlayer.mute();
+            } else {
+              this.ytPlayer.unMute();
+              this.ytPlayer.setVolume(this.ytTargetVol);
+              this.ytPlayer.playVideo();
+            }
+          } catch {}
+        }
         return this.isMuted;
       }
     }
